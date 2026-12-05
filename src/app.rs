@@ -276,8 +276,10 @@ impl RepresentApp {
                     ui.separator();
 
                     let editor_id = ui.make_persistent_id("md_editor");
+                    if ui.ctx().memory(|m| m.focused().is_none()) {
+                        ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+                    }
                     let editor_has_focus = ui.ctx().memory(|m| m.has_focus(editor_id));
-                    let mut surrender_focus = false;
                     let mut nav_dir: i32 = 0;
 
                     ui.ctx().input_mut(|i| {
@@ -374,13 +376,10 @@ impl RepresentApp {
                                         }
                                     )
                                 });
-                                let out = self.vim.handle_escape();
-                                if out.surrender_focus {
-                                    surrender_focus = true;
-                                }
+                                self.vim.handle_escape();
                             }
 
-                            if self.vim.mode == VimMode::Normal && !surrender_focus {
+                            if self.vim.mode == VimMode::Normal {
                                 let mut text_chars = Vec::new();
                                 i.events.retain(|ev| match ev {
                                     egui::Event::Text(s) => {
@@ -451,10 +450,6 @@ impl RepresentApp {
                                 .desired_rows(30)
                                 .lock_focus(true)
                                 .show(ui);
-
-                            if surrender_focus {
-                                output.response.surrender_focus();
-                            }
 
                             if output.response.changed() {
                                 self.dirty = true;
