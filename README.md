@@ -5,6 +5,8 @@
 ![Rust](https://img.shields.io/badge/rust-1.85%2B-orange?logo=rust)
 ![Edition](https://img.shields.io/badge/edition-2024-blue)
 
+![Represent](docs/screenshot.png)
+
 ## Why Represent?
 
 Most Markdown presentation tools are either web-based (requiring a browser, Node.js, or Electron) or terminal-only (limiting typography and layout). **Represent** is a single, native desktop binary with:
