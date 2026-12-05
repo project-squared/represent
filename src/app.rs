@@ -1,4 +1,4 @@
-use crate::api::{ApiCommand, ApiRequest, ApiResponse, AppStateDto, MetadataDto, SlideDto};
+use crate::api::SharedState;
 use crate::color::{color_to_hex, contrasting_text_color, muted_text_color};
 use crate::deck::{
     default_deck, parse_deck, set_align_in_source, set_background_in_source, set_valign_in_source,
@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct RepresentApp {
@@ -24,30 +24,31 @@ pub struct RepresentApp {
     presenting: bool,
     status_message: Option<(String, Instant)>,
     vim: VimState,
-    api_rx: Option<mpsc::Receiver<ApiRequest>>,
     api_port: u16,
     api_online: Arc<AtomicBool>,
+    shared: Option<Arc<Mutex<SharedState>>>,
+    last_synced_version: u64,
 }
 
 impl RepresentApp {
     pub fn new(initial_file: Option<PathBuf>) -> Self {
-        Self::create(initial_file, None, 0, Arc::new(AtomicBool::new(false)))
+        Self::create(initial_file, 0, Arc::new(AtomicBool::new(false)), None)
     }
 
     pub fn with_api(
         initial_file: Option<PathBuf>,
-        api_rx: mpsc::Receiver<ApiRequest>,
         api_port: u16,
         api_online: Arc<AtomicBool>,
+        shared: Arc<Mutex<SharedState>>,
     ) -> Self {
-        Self::create(initial_file, Some(api_rx), api_port, api_online)
+        Self::create(initial_file, api_port, api_online, Some(shared))
     }
 
     fn create(
         initial_file: Option<PathBuf>,
-        api_rx: Option<mpsc::Receiver<ApiRequest>>,
         api_port: u16,
         api_online: Arc<AtomicBool>,
+        shared: Option<Arc<Mutex<SharedState>>>,
     ) -> Self {
         let mut source = default_deck();
         let mut current_file = None;
@@ -66,7 +67,7 @@ impl RepresentApp {
         }
 
         let deck = parse_deck(&source);
-        Self {
+        let mut app = Self {
             source,
             deck,
             active_slide: 0,
@@ -75,10 +76,13 @@ impl RepresentApp {
             presenting: false,
             status_message,
             vim: VimState::default(),
-            api_rx,
             api_port,
             api_online,
-        }
+            shared,
+            last_synced_version: 0,
+        };
+        app.push_to_shared();
+        app
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -175,7 +179,7 @@ impl RepresentApp {
 
     fn render_toolbar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.process_api_requests(&ctx);
+        self.pull_from_shared();
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("New").clicked() {
@@ -671,7 +675,7 @@ impl RepresentApp {
 
     fn render_present_mode(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.process_api_requests(&ctx);
+        self.pull_from_shared();
         let (exit, next, prev) = ctx.input(|i| {
             let exit = i.key_pressed(Key::Escape);
             let next = i.key_pressed(Key::ArrowRight)
@@ -737,188 +741,43 @@ impl RepresentApp {
 }
 
 impl RepresentApp {
-    fn process_api_requests(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.api_rx.take() else {
+    fn pull_from_shared(&mut self) {
+        let Some(shared) = &self.shared else {
             return;
         };
-        while let Ok(req) = rx.try_recv() {
-            let resp = self.handle_api_command(req.command, ctx);
-            let _ = req.reply.send(resp);
-        }
-        self.api_rx = Some(rx);
-    }
-
-    fn state_dto(&self) -> AppStateDto {
-        let align = match self.deck.metadata.align {
-            HorizontalAlign::Left => "left",
-            HorizontalAlign::Center => "center",
-            HorizontalAlign::Right => "right",
-        };
-        let valign = match self.deck.metadata.valign {
-            VerticalAlign::Top => "top",
-            VerticalAlign::Center => "center",
-            VerticalAlign::Bottom => "bottom",
-        };
-        AppStateDto {
-            source: self.source.clone(),
-            slide_count: self.deck.slides.len(),
-            active_slide: self.active_slide,
-            presenting: self.presenting,
-            dirty: self.dirty,
-            current_file: self
-                .current_file
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-            metadata: MetadataDto {
-                background: self.deck.metadata.background.clone(),
-                align: align.to_string(),
-                valign: valign.to_string(),
-            },
+        if let Ok(s) = shared.lock() {
+            if s.version != self.last_synced_version {
+                self.source = s.source.clone();
+                self.deck = s.deck.clone();
+                self.active_slide = s.active_slide;
+                self.current_file = s.current_file.clone();
+                self.dirty = s.dirty;
+                self.presenting = s.presenting;
+                self.status_message = s.status_message.clone();
+                self.last_synced_version = s.version;
+            }
         }
     }
 
-    fn handle_api_command(&mut self, cmd: ApiCommand, ctx: &egui::Context) -> ApiResponse {
-        match cmd {
-            ApiCommand::GetState => {
-                ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-            }
-            ApiCommand::ListSlides => {
-                let slides: Vec<SlideDto> = self
-                    .deck
-                    .slides
-                    .iter()
-                    .enumerate()
-                    .map(|(index, s)| SlideDto {
-                        index,
-                        markdown: s.markdown.clone(),
-                        start_line: s.start_line,
-                        end_line: s.end_line,
-                    })
-                    .collect();
-                ApiResponse::ok(serde_json::json!({ "slides": slides }))
-            }
-            ApiCommand::GetSlide { index } => match self.deck.slides.get(index) {
-                Some(s) => ApiResponse::ok(
-                    serde_json::to_value(SlideDto {
-                        index,
-                        markdown: s.markdown.clone(),
-                        start_line: s.start_line,
-                        end_line: s.end_line,
-                    })
-                    .unwrap_or_default(),
-                ),
-                None => ApiResponse::err(404, format!("Slide {index} out of range")),
-            },
-            ApiCommand::SetDeck { source } => {
-                self.source = source;
-                self.dirty = true;
-                self.reparse();
-                self.set_status("Deck updated via API");
-                ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-            }
-            ApiCommand::GoToSlide { index } => {
-                if self.deck.slides.is_empty() {
-                    return ApiResponse::err(400, "Deck has no slides");
-                }
-                if index >= self.deck.slides.len() {
-                    return ApiResponse::err(
-                        404,
-                        format!(
-                            "Slide {index} out of range (0..{})",
-                            self.deck.slides.len()
-                        ),
-                    );
-                }
-                self.active_slide = index;
-                ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-            }
-            ApiCommand::SetPresenting { presenting } => {
-                if presenting && !self.presenting {
-                    self.enter_present_mode(ctx);
-                } else if !presenting && self.presenting {
-                    self.exit_present_mode(ctx);
-                }
-                ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-            }
-            ApiCommand::SetMetadata {
-                background,
-                align,
-                valign,
-            } => {
-                if let Some(bg) = background {
-                    self.source = set_background_in_source(&self.source, &bg);
-                }
-                if let Some(a) = align {
-                    let parsed = match a.to_lowercase().as_str() {
-                        "left" => Some(HorizontalAlign::Left),
-                        "center" => Some(HorizontalAlign::Center),
-                        "right" => Some(HorizontalAlign::Right),
-                        _ => None,
-                    };
-                    if let Some(h) = parsed {
-                        self.source = set_align_in_source(&self.source, h);
-                    } else {
-                        return ApiResponse::err(400, format!("Invalid align: {a}"));
-                    }
-                }
-                if let Some(v) = valign {
-                    let parsed = match v.to_lowercase().as_str() {
-                        "top" => Some(VerticalAlign::Top),
-                        "center" => Some(VerticalAlign::Center),
-                        "bottom" => Some(VerticalAlign::Bottom),
-                        _ => None,
-                    };
-                    if let Some(va) = parsed {
-                        self.source = set_valign_in_source(&self.source, va);
-                    } else {
-                        return ApiResponse::err(400, format!("Invalid valign: {v}"));
-                    }
-                }
-                self.dirty = true;
-                self.reparse();
-                ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-            }
-            ApiCommand::OpenFile { path } => {
-                let pb = PathBuf::from(&path);
-                match std::fs::read_to_string(&pb) {
-                    Ok(contents) => {
-                        self.source = contents;
-                        self.current_file = Some(pb);
-                        self.dirty = false;
-                        self.active_slide = 0;
-                        self.reparse();
-                        self.set_status(format!("Opened {path}"));
-                        ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-                    }
-                    Err(err) => ApiResponse::err(400, format!("Failed to open {path}: {err}")),
-                }
-            }
-            ApiCommand::SaveFile { path } => {
-                let target = path.map(PathBuf::from).or_else(|| self.current_file.clone());
-                let Some(target_path) = target else {
-                    return ApiResponse::err(400, "No file path specified and no current file open");
-                };
-                match std::fs::write(&target_path, &self.source) {
-                    Ok(()) => {
-                        self.current_file = Some(target_path.clone());
-                        self.dirty = false;
-                        self.set_status(format!("Saved {}", target_path.display()));
-                        ApiResponse::ok(serde_json::to_value(self.state_dto()).unwrap_or_default())
-                    }
-                    Err(err) => ApiResponse::err(
-                        500,
-                        format!("Failed to save {}: {err}", target_path.display()),
-                    ),
-                }
-            }
+    fn push_to_shared(&mut self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        if let Ok(mut s) = shared.lock() {
+            s.source = self.source.clone();
+            s.deck = self.deck.clone();
+            s.active_slide = self.active_slide;
+            s.current_file = self.current_file.clone();
+            s.dirty = self.dirty;
+            s.presenting = self.presenting;
+            s.status_message = self.status_message.clone();
         }
     }
 }
-
 impl eframe::App for RepresentApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.process_api_requests(&ctx);
+        self.pull_from_shared();
 
         if !self.presenting && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.enter_present_mode(&ctx);
@@ -931,6 +790,7 @@ impl eframe::App for RepresentApp {
             self.render_sidebar(ui);
             self.render_editor_and_preview(ui);
         }
+        self.push_to_shared();
     }
 }
 

@@ -8,13 +8,13 @@ mod vim;
 use app::RepresentApp;
 use eframe::egui;
 use std::sync::atomic::AtomicBool;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result<()> {
     let env_port = std::env::var("REPRESENT_PORT").ok();
     let cli = api::parse_cli_args(std::env::args(), env_port.as_deref());
-    let (api_tx, api_rx) = mpsc::channel();
     let api_online = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Mutex::new(api::SharedState::default()));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -27,12 +27,17 @@ fn main() -> eframe::Result<()> {
         "Represent",
         options,
         Box::new(move |cc| {
-            api::start_server(cli.port, api_tx, cc.egui_ctx.clone(), Arc::clone(&api_online));
+            api::start_server(
+                cli.port,
+                cc.egui_ctx.clone(),
+                Arc::clone(&api_online),
+                Arc::clone(&shared),
+            );
             Ok(Box::new(RepresentApp::with_api(
                 cli.initial_file,
-                api_rx,
                 cli.port,
                 api_online,
+                shared,
             )))
         }),
     )
