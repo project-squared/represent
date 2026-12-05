@@ -31,6 +31,7 @@ pub struct RepresentApp {
 }
 
 impl RepresentApp {
+    #[allow(dead_code)]
     pub fn new(initial_file: Option<PathBuf>) -> Self {
         Self::create(initial_file, 0, Arc::new(AtomicBool::new(false)), None)
     }

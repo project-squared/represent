@@ -24,6 +24,7 @@ pub enum YankKind {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct VimOutcome {
     pub handled: bool,
     pub modified: bool,
