@@ -596,17 +596,11 @@ impl RepresentApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Live Preview").strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Next >").clicked() {
-                                self.next_slide();
-                            }
                             ui.label(format!(
                                 "{} / {}",
                                 self.active_slide + 1,
                                 self.deck.slides.len().max(1)
                             ));
-                            if ui.button("< Prev").clicked() {
-                                self.prev_slide();
-                            }
                         });
                     });
                     ui.separator();
