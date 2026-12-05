@@ -117,7 +117,7 @@ pub fn parse_deck(source: &str) -> Deck {
                     end_line: line_idx.saturating_sub(1).max(slide_start_line),
                 });
                 current_lines.clear();
-                slide_start_line = line_idx + 1;
+                slide_start_line = line_idx;
                 continue;
             }
         } else if trimmed.starts_with(&fence_char.to_string().repeat(3)) {
@@ -261,5 +261,16 @@ mod tests {
         assert_eq!(deck.slide_index_for_line(2), 0);
         assert_eq!(deck.slide_index_for_line(4), 0);
         assert_eq!(deck.slide_index_for_line(8), 1);
+    }
+
+    #[test]
+    fn slide_index_for_line_on_separator_selects_following_slide() {
+        let src = "# Slide 1\n\n---\n\n# Slide 2\n\n---\n\n# Slide 3\n";
+        let deck = parse_deck(src);
+        assert_eq!(deck.slide_index_for_line(0), 0);
+        assert_eq!(deck.slide_index_for_line(2), 1);
+        assert_eq!(deck.slide_index_for_line(4), 1);
+        assert_eq!(deck.slide_index_for_line(6), 2);
+        assert_eq!(deck.slide_index_for_line(8), 2);
     }
 }
