@@ -1,10 +1,14 @@
-use eframe::egui;
+use crate::deck::{
+    default_deck, parse_deck, set_align_in_source, set_background_in_source, set_valign_in_source,
+    Deck, HorizontalAlign, VerticalAlign,
+};
+use eframe::egui::{self, ViewportCommand};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::Instant;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 pub const DEFAULT_PORT: u16 = 19840;
@@ -76,26 +80,84 @@ pub struct AppStateDto {
     pub metadata: MetadataDto,
 }
 
-#[derive(Debug)]
-pub enum ApiCommand {
-    GetState,
-    ListSlides,
-    GetSlide { index: usize },
-    SetDeck { source: String },
-    GoToSlide { index: usize },
-    SetPresenting { presenting: bool },
-    SetMetadata {
-        background: Option<String>,
-        align: Option<String>,
-        valign: Option<String>,
-    },
-    OpenFile { path: String },
-    SaveFile { path: Option<String> },
+pub struct SharedState {
+    pub source: String,
+    pub deck: Deck,
+    pub active_slide: usize,
+    pub current_file: Option<PathBuf>,
+    pub dirty: bool,
+    pub presenting: bool,
+    pub status_message: Option<(String, Instant)>,
+    pub version: u64,
 }
 
-pub struct ApiRequest {
-    pub command: ApiCommand,
-    pub reply: mpsc::Sender<ApiResponse>,
+impl Default for SharedState {
+    fn default() -> Self {
+        let source = default_deck();
+        let deck = parse_deck(&source);
+        Self {
+            source,
+            deck,
+            active_slide: 0,
+            current_file: None,
+            dirty: false,
+            presenting: false,
+            status_message: None,
+            version: 0,
+        }
+    }
+}
+
+impl SharedState {
+    pub fn reparse(&mut self) {
+        self.deck = parse_deck(&self.source);
+        if self.active_slide >= self.deck.slides.len() {
+            self.active_slide = self.deck.slides.len().saturating_sub(1);
+        }
+    }
+
+    pub fn state_dto(&self) -> AppStateDto {
+        let align = match self.deck.metadata.align {
+            HorizontalAlign::Left => "left",
+            HorizontalAlign::Center => "center",
+            HorizontalAlign::Right => "right",
+        };
+        let valign = match self.deck.metadata.valign {
+            VerticalAlign::Top => "top",
+            VerticalAlign::Center => "center",
+            VerticalAlign::Bottom => "bottom",
+        };
+        AppStateDto {
+            source: self.source.clone(),
+            slide_count: self.deck.slides.len(),
+            active_slide: self.active_slide,
+            presenting: self.presenting,
+            dirty: self.dirty,
+            current_file: self
+                .current_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            metadata: MetadataDto {
+                background: self.deck.metadata.background.clone(),
+                align: align.to_string(),
+                valign: valign.to_string(),
+            },
+        }
+    }
+
+    pub fn slides_dto(&self) -> Vec<SlideDto> {
+        self.deck
+            .slides
+            .iter()
+            .enumerate()
+            .map(|(index, s)| SlideDto {
+                index,
+                markdown: s.markdown.clone(),
+                start_line: s.start_line,
+                end_line: s.end_line,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -152,9 +214,9 @@ struct SaveFileBody {
 /// Spawns the embedded local HTTP server on `127.0.0.1:<port>`.
 pub fn start_server(
     port: u16,
-    tx: mpsc::Sender<ApiRequest>,
     ctx: egui::Context,
     online: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedState>>,
 ) {
     thread::spawn(move || {
         let addr = format!("127.0.0.1:{port}");
@@ -172,7 +234,7 @@ pub fn start_server(
         };
 
         for mut request in server.incoming_requests() {
-            let response = handle_request(&mut request, &tx, &ctx);
+            let response = handle_request(&mut request, &ctx, &shared);
             let json = serde_json::to_string(&response.body)
                 .unwrap_or_else(|_| r#"{"error":"serialization failed"}"#.to_string());
             let mut http_resp =
@@ -194,26 +256,10 @@ fn read_json_body<T: for<'de> Deserialize<'de>>(request: &mut Request) -> Result
     serde_json::from_str(&buf).map_err(|err| ApiResponse::err(400, format!("Invalid JSON: {err}")))
 }
 
-fn dispatch(
-    command: ApiCommand,
-    tx: &mpsc::Sender<ApiRequest>,
-    ctx: &egui::Context,
-) -> ApiResponse {
-    let (reply_tx, reply_rx) = mpsc::channel();
-    if tx.send(ApiRequest { command, reply: reply_tx }).is_err() {
-        return ApiResponse::err(503, "App channel closed");
-    }
-    ctx.request_repaint();
-    match reply_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(resp) => resp,
-        Err(_) => ApiResponse::err(504, "Timed out waiting for app state"),
-    }
-}
-
 fn handle_request(
     request: &mut Request,
-    tx: &mpsc::Sender<ApiRequest>,
     ctx: &egui::Context,
+    shared: &Arc<Mutex<SharedState>>,
 ) -> ApiResponse {
     let method = request.method().clone();
     let url = request.url().split('?').next().unwrap_or("/").to_string();
@@ -223,52 +269,178 @@ fn handle_request(
             "status": "ok",
             "app": "represent"
         })),
-        (Method::Get, "/state") => dispatch(ApiCommand::GetState, tx, ctx),
-        (Method::Get, "/slides") => dispatch(ApiCommand::ListSlides, tx, ctx),
+        (Method::Get, "/state") => match shared.lock() {
+            Ok(s) => ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default()),
+            Err(_) => ApiResponse::err(500, "State lock poisoned"),
+        },
+        (Method::Get, "/slides") => match shared.lock() {
+            Ok(s) => ApiResponse::ok(serde_json::json!({ "slides": s.slides_dto() })),
+            Err(_) => ApiResponse::err(500, "State lock poisoned"),
+        },
         (Method::Get, path) if path.starts_with("/slides/") => {
             let idx_str = &path["/slides/".len()..];
             match idx_str.parse::<usize>() {
-                Ok(index) => dispatch(ApiCommand::GetSlide { index }, tx, ctx),
+                Ok(index) => match shared.lock() {
+                    Ok(s) => match s.slides_dto().get(index) {
+                        Some(slide) => {
+                            ApiResponse::ok(serde_json::to_value(slide).unwrap_or_default())
+                        }
+                        None => ApiResponse::err(404, format!("Slide {index} out of range")),
+                    },
+                    Err(_) => ApiResponse::err(500, "State lock poisoned"),
+                },
                 Err(_) => ApiResponse::err(400, "Invalid slide index"),
             }
         }
         (Method::Put, "/deck") => match read_json_body::<SetDeckBody>(request) {
-            Ok(body) => dispatch(ApiCommand::SetDeck { source: body.source }, tx, ctx),
+            Ok(body) => match shared.lock() {
+                Ok(mut s) => {
+                    s.source = body.source;
+                    s.dirty = true;
+                    s.reparse();
+                    s.status_message = Some(("Deck updated via API".to_string(), Instant::now()));
+                    s.version = s.version.wrapping_add(1);
+                    ctx.request_repaint();
+                    ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                }
+                Err(_) => ApiResponse::err(500, "State lock poisoned"),
+            },
             Err(resp) => resp,
         },
         (Method::Post, "/navigation/slide") => match read_json_body::<GoToSlideBody>(request) {
-            Ok(body) => dispatch(ApiCommand::GoToSlide { index: body.index }, tx, ctx),
+            Ok(body) => match shared.lock() {
+                Ok(mut s) => {
+                    if s.deck.slides.is_empty() {
+                        return ApiResponse::err(400, "Deck has no slides");
+                    }
+                    if body.index >= s.deck.slides.len() {
+                        return ApiResponse::err(
+                            404,
+                            format!(
+                                "Slide {} out of range (0..{})",
+                                body.index,
+                                s.deck.slides.len()
+                            ),
+                        );
+                    }
+                    s.active_slide = body.index;
+                    s.version = s.version.wrapping_add(1);
+                    ctx.request_repaint();
+                    ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                }
+                Err(_) => ApiResponse::err(500, "State lock poisoned"),
+            },
             Err(resp) => resp,
         },
         (Method::Post, "/presentation") => match read_json_body::<SetPresentingBody>(request) {
-            Ok(body) => dispatch(
-                ApiCommand::SetPresenting {
-                    presenting: body.presenting,
-                },
-                tx,
-                ctx,
-            ),
+            Ok(body) => match shared.lock() {
+                Ok(mut s) => {
+                    s.presenting = body.presenting;
+                    s.version = s.version.wrapping_add(1);
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(body.presenting));
+                    ctx.request_repaint();
+                    ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                }
+                Err(_) => ApiResponse::err(500, "State lock poisoned"),
+            },
             Err(resp) => resp,
         },
         (Method::Patch, "/metadata") => match read_json_body::<SetMetadataBody>(request) {
-            Ok(body) => dispatch(
-                ApiCommand::SetMetadata {
-                    background: body.background,
-                    align: body.align,
-                    valign: body.valign,
-                },
-                tx,
-                ctx,
-            ),
+            Ok(body) => match shared.lock() {
+                Ok(mut s) => {
+                    if let Some(bg) = body.background {
+                        s.source = set_background_in_source(&s.source, &bg);
+                    }
+                    if let Some(a) = body.align {
+                        let parsed = match a.to_lowercase().as_str() {
+                            "left" => Some(HorizontalAlign::Left),
+                            "center" => Some(HorizontalAlign::Center),
+                            "right" => Some(HorizontalAlign::Right),
+                            _ => None,
+                        };
+                        if let Some(h) = parsed {
+                            s.source = set_align_in_source(&s.source, h);
+                        } else {
+                            return ApiResponse::err(400, format!("Invalid align: {a}"));
+                        }
+                    }
+                    if let Some(v) = body.valign {
+                        let parsed = match v.to_lowercase().as_str() {
+                            "top" => Some(VerticalAlign::Top),
+                            "center" => Some(VerticalAlign::Center),
+                            "bottom" => Some(VerticalAlign::Bottom),
+                            _ => None,
+                        };
+                        if let Some(va) = parsed {
+                            s.source = set_valign_in_source(&s.source, va);
+                        } else {
+                            return ApiResponse::err(400, format!("Invalid valign: {v}"));
+                        }
+                    }
+                    s.dirty = true;
+                    s.reparse();
+                    s.version = s.version.wrapping_add(1);
+                    ctx.request_repaint();
+                    ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                }
+                Err(_) => ApiResponse::err(500, "State lock poisoned"),
+            },
             Err(resp) => resp,
         },
         (Method::Post, "/file/open") => match read_json_body::<OpenFileBody>(request) {
-            Ok(body) => dispatch(ApiCommand::OpenFile { path: body.path }, tx, ctx),
+            Ok(body) => match std::fs::read_to_string(&body.path) {
+                Ok(contents) => match shared.lock() {
+                    Ok(mut s) => {
+                        s.source = contents;
+                        s.current_file = Some(PathBuf::from(&body.path));
+                        s.dirty = false;
+                        s.active_slide = 0;
+                        s.reparse();
+                        s.status_message = Some((format!("Opened {}", body.path), Instant::now()));
+                        s.version = s.version.wrapping_add(1);
+                        ctx.request_repaint();
+                        ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                    }
+                    Err(_) => ApiResponse::err(500, "State lock poisoned"),
+                },
+                Err(err) => ApiResponse::err(400, format!("Failed to open {}: {err}", body.path)),
+            },
             Err(resp) => resp,
         },
         (Method::Post, "/file/save") => {
             let body: SaveFileBody = read_json_body(request).unwrap_or_default();
-            dispatch(ApiCommand::SaveFile { path: body.path }, tx, ctx)
+            match shared.lock() {
+                Ok(mut s) => {
+                    let target = body
+                        .path
+                        .map(PathBuf::from)
+                        .or_else(|| s.current_file.clone());
+                    let Some(target_path) = target else {
+                        return ApiResponse::err(
+                            400,
+                            "No file path specified and no current file open",
+                        );
+                    };
+                    match std::fs::write(&target_path, &s.source) {
+                        Ok(()) => {
+                            s.current_file = Some(target_path.clone());
+                            s.dirty = false;
+                            s.status_message = Some((
+                                format!("Saved {}", target_path.display()),
+                                Instant::now(),
+                            ));
+                            s.version = s.version.wrapping_add(1);
+                            ctx.request_repaint();
+                            ApiResponse::ok(serde_json::to_value(s.state_dto()).unwrap_or_default())
+                        }
+                        Err(err) => ApiResponse::err(
+                            500,
+                            format!("Failed to save {}: {err}", target_path.display()),
+                        ),
+                    }
+                }
+                Err(_) => ApiResponse::err(500, "State lock poisoned"),
+            }
         }
         _ => ApiResponse::err(404, "Not found"),
     }
