@@ -447,7 +447,7 @@ impl RepresentApp {
                                 .id(editor_id)
                                 .font(egui::TextStyle::Monospace)
                                 .desired_width(f32::INFINITY)
-                                .desired_rows(30)
+                                .min_size(ui.available_size())
                                 .lock_focus(true)
                                 .show(ui);
 
@@ -505,8 +505,13 @@ impl RepresentApp {
                     });
                     ui.separator();
 
+                    let container = ui.available_rect_before_wrap();
                     let avail = Vec2::new((total_w * 0.48).max(100.0), (total_h - 48.0).max(100.0));
-                    let slide_rect = fit_16_9(ui.available_rect_before_wrap(), avail);
+                    let fitted = fit_16_9(container, avail);
+                    let slide_rect = Rect::from_min_size(
+                        egui::pos2(fitted.min.x, container.min.y),
+                        fitted.size(),
+                    );
                     let bg = self.deck.metadata.background_color();
                     let slide_md = self
                         .deck
