@@ -49,6 +49,11 @@ pub struct Deck {
 impl Deck {
     /// Maps a 0-based editor line number to the corresponding slide index.
     pub fn slide_index_for_line(&self, line: usize) -> usize {
+        if let Some(first) = self.slides.first() {
+            if line < first.start_line {
+                return first.index;
+            }
+        }
         for slide in &self.slides {
             if line >= slide.start_line && line <= slide.end_line {
                 return slide.index;
@@ -245,5 +250,16 @@ mod tests {
         let no_fm = "# Hi\n";
         let inserted = set_background_in_source(no_fm, "#ffffff");
         assert!(inserted.starts_with("---\nbackground: #ffffff\n---\n\n# Hi"));
+    }
+
+    #[test]
+    fn slide_index_for_line_in_frontmatter_returns_first_slide() {
+        let src = "---\nbackground: #eee\n---\n\n# Slide 1\n\n---\n\n# Slide 2\n";
+        let deck = parse_deck(src);
+        assert_eq!(deck.slide_index_for_line(0), 0);
+        assert_eq!(deck.slide_index_for_line(1), 0);
+        assert_eq!(deck.slide_index_for_line(2), 0);
+        assert_eq!(deck.slide_index_for_line(4), 0);
+        assert_eq!(deck.slide_index_for_line(8), 1);
     }
 }
