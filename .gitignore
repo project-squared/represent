@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# macOS / OS files
+.DS_Store
+
+# Editor / IDE swap files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

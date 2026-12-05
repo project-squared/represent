@@ -1,0 +1,9 @@
+[package]
+name = "represent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.38"
+pulldown-cmark = "0.13"
+rfd = "0.18"
