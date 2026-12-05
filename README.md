@@ -43,6 +43,42 @@ cargo build --release
 cargo test
 ```
 
+## Installation on macOS
+
+### Quick Install (One-Liner)
+
+Download the pre-built Apple Silicon (`arm64`) binary for `v1.0.0` directly into `~/.local/bin/represent`:
+
+```bash
+mkdir -p ~/.local/bin && \
+curl -fsSL https://github.com/project-squared/represent/releases/download/v1.0.0/represent -o ~/.local/bin/represent && \
+chmod +x ~/.local/bin/represent
+```
+
+### PATH Setup
+
+Ensure `~/.local/bin` is in your `$PATH` (e.g., in `~/.zshrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### macOS Gatekeeper Note
+
+If macOS blocks execution of the unnotarized binary, clear the quarantine attribute:
+
+```bash
+xattr -d com.apple.quarantine ~/.local/bin/represent
+```
+
+### Building from Source
+
+Alternatively, build the release binary from source with Cargo:
+
+```bash
+cargo build --release
+```
+
 ## Deck Format
 
 Decks are plain Markdown files. Separate slides with `---` and optionally configure deck-wide styling in YAML frontmatter:
@@ -99,3 +135,7 @@ Represent is structured as a clean, modular Rust crate:
 - **GUI:** [`eframe`](https://github.com/emilk/egui) (`egui`)
 - **Markdown:** [`pulldown-cmark`](https://github.com/pulldown-cmark/pulldown-cmark)
 - **File Dialogs:** [`rfd`](https://github.com/PolyMeilex/rfd)
+
+## MCP Server
+
+Looking to connect Represent with AI assistants and MCP clients? Check out the companion MCP server: [represent-mcp](https://github.com/leouofa/represent-mcp).
