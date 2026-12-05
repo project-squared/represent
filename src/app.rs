@@ -334,23 +334,26 @@ impl RepresentApp {
 
     fn render_present_mode(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ctx.input(|i| {
-            if i.key_pressed(Key::Escape) {
-                self.exit_present_mode(&ctx);
-            } else if i.key_pressed(Key::ArrowRight)
+        let (exit, next, prev) = ctx.input(|i| {
+            let exit = i.key_pressed(Key::Escape);
+            let next = i.key_pressed(Key::ArrowRight)
                 || i.key_pressed(Key::Space)
                 || i.key_pressed(Key::ArrowDown)
-                || i.key_pressed(Key::PageDown)
-            {
-                self.next_slide();
-            } else if i.key_pressed(Key::ArrowLeft)
+                || i.key_pressed(Key::PageDown);
+            let prev = i.key_pressed(Key::ArrowLeft)
                 || i.key_pressed(Key::Backspace)
                 || i.key_pressed(Key::ArrowUp)
-                || i.key_pressed(Key::PageUp)
-            {
-                self.prev_slide();
-            }
+                || i.key_pressed(Key::PageUp);
+            (exit, next, prev)
         });
+
+        if exit {
+            self.exit_present_mode(&ctx);
+        } else if next {
+            self.next_slide();
+        } else if prev {
+            self.prev_slide();
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::BLACK))
