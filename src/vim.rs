@@ -4,6 +4,23 @@
 pub enum VimMode {
     Normal,
     Insert,
+    Visual,
+    VisualLine,
+    VisualBlock,
+}
+
+impl VimMode {
+    pub fn is_visual(self) -> bool {
+        matches!(self, Self::Visual | Self::VisualLine | Self::VisualBlock)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum YankKind {
+    #[default]
+    Charwise,
+    Linewise,
+    Blockwise,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -12,6 +29,7 @@ pub struct VimOutcome {
     pub modified: bool,
     pub new_cursor: Option<usize>,
     pub surrender_focus: bool,
+    pub clipboard_text: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +37,8 @@ pub struct VimState {
     pub mode: VimMode,
     pending_key: Option<char>,
     yank_buffer: String,
+    yank_kind: YankKind,
+    visual_anchor: Option<usize>,
     undo_stack: Vec<(String, usize)>,
 }
 
@@ -28,6 +48,8 @@ impl Default for VimState {
             mode: VimMode::Normal,
             pending_key: None,
             yank_buffer: String::new(),
+            yank_kind: YankKind::Charwise,
+            visual_anchor: None,
             undo_stack: Vec::new(),
         }
     }
@@ -51,11 +73,108 @@ impl VimState {
                     ..Default::default()
                 }
             }
+            VimMode::Visual | VimMode::VisualLine | VimMode::VisualBlock => {
+                self.mode = VimMode::Normal;
+                self.visual_anchor = None;
+                VimOutcome {
+                    handled: true,
+                    ..Default::default()
+                }
+            }
             VimMode::Normal => VimOutcome {
                 handled: true,
                 surrender_focus: true,
                 ..Default::default()
             },
+        }
+    }
+
+    pub fn handle_ctrl_v(&mut self, cursor: usize) -> VimOutcome {
+        self.pending_key = None;
+        if self.mode == VimMode::VisualBlock {
+            self.mode = VimMode::Normal;
+            self.visual_anchor = None;
+        } else {
+            if !self.mode.is_visual() {
+                self.visual_anchor = Some(cursor);
+            }
+            self.mode = VimMode::VisualBlock;
+        }
+        VimOutcome {
+            handled: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn visual_ranges(&self, text: &str, cursor: usize) -> Vec<(usize, usize)> {
+        let Some(anchor) = self.visual_anchor else {
+            return Vec::new();
+        };
+        let len = text.chars().count();
+        let anchor = anchor.min(len);
+        let cursor = cursor.min(len);
+
+        match self.mode {
+            VimMode::Visual => {
+                let (lo, hi) = if anchor <= cursor {
+                    (anchor, cursor)
+                } else {
+                    (cursor, anchor)
+                };
+                let end = (hi + 1).min(len);
+                if lo < end {
+                    vec![(lo, end)]
+                } else {
+                    Vec::new()
+                }
+            }
+            VimMode::VisualLine => {
+                let (lo, hi) = if anchor <= cursor {
+                    (anchor, cursor)
+                } else {
+                    (cursor, anchor)
+                };
+                let start = line_start(text, lo);
+                let mut end = line_end(text, hi);
+                if end < len && nth_char(text, end) == Some('\n') {
+                    end += 1;
+                }
+                if start < end {
+                    vec![(start, end)]
+                } else {
+                    Vec::new()
+                }
+            }
+            VimMode::VisualBlock => {
+                let (a_line, a_col) = line_and_col(text, anchor);
+                let (c_line, c_col) = line_and_col(text, cursor);
+                let (top_line, bot_line) = if a_line <= c_line {
+                    (a_line, c_line)
+                } else {
+                    (c_line, a_line)
+                };
+                let (left_col, right_col) = if a_col <= c_col {
+                    (a_col, c_col)
+                } else {
+                    (c_col, a_col)
+                };
+
+                let mut ranges = Vec::new();
+                for line_idx in top_line..=bot_line {
+                    let ls = nth_line_start(text, line_idx);
+                    let le = line_end(text, ls);
+                    let line_len = le - ls;
+                    if left_col < line_len {
+                        let start = ls + left_col;
+                        let end = (ls + right_col + 1).min(le);
+                        if start < end {
+                            ranges.push((start, end));
+                        }
+                    }
+                }
+                ranges
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -76,18 +195,123 @@ impl VimState {
                     self.push_undo(text, cursor);
                     let (start, end, next_cursor) = line_delete_range(text, cursor);
                     self.yank_buffer = drain_char_range(text, start, end);
+                    self.yank_kind = YankKind::Linewise;
                     return VimOutcome {
                         handled: true,
                         modified: true,
                         new_cursor: Some(next_cursor.min(text.chars().count())),
+                        clipboard_text: Some(self.yank_buffer.clone()),
                         ..Default::default()
                     };
                 }
                 ('y', 'y') => {
                     let (start, end, _) = line_delete_range(text, cursor);
                     self.yank_buffer = slice_char_range(text, start, end);
+                    self.yank_kind = YankKind::Linewise;
                     return VimOutcome {
                         handled: true,
+                        clipboard_text: Some(self.yank_buffer.clone()),
+                        ..Default::default()
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        if self.mode.is_visual() {
+            match ch {
+                'v' => {
+                    if self.mode == VimMode::Visual {
+                        self.mode = VimMode::Normal;
+                        self.visual_anchor = None;
+                    } else {
+                        self.mode = VimMode::Visual;
+                    }
+                    return VimOutcome {
+                        handled: true,
+                        ..Default::default()
+                    };
+                }
+                'V' => {
+                    if self.mode == VimMode::VisualLine {
+                        self.mode = VimMode::Normal;
+                        self.visual_anchor = None;
+                    } else {
+                        self.mode = VimMode::VisualLine;
+                    }
+                    return VimOutcome {
+                        handled: true,
+                        ..Default::default()
+                    };
+                }
+                'y' => {
+                    let ranges = self.visual_ranges(text, cursor);
+                    let yanked = collect_ranges(text, &ranges);
+                    let next_cursor = ranges.first().map(|&(s, _)| s).unwrap_or(cursor);
+                    self.yank_kind = match self.mode {
+                        VimMode::VisualLine => YankKind::Linewise,
+                        VimMode::VisualBlock => YankKind::Blockwise,
+                        _ => YankKind::Charwise,
+                    };
+                    self.yank_buffer = yanked.clone();
+                    self.mode = VimMode::Normal;
+                    self.visual_anchor = None;
+                    return VimOutcome {
+                        handled: true,
+                        new_cursor: Some(next_cursor.min(text.chars().count())),
+                        clipboard_text: Some(yanked),
+                        ..Default::default()
+                    };
+                }
+                'd' | 'x' => {
+                    let ranges = self.visual_ranges(text, cursor);
+                    if ranges.is_empty() {
+                        self.mode = VimMode::Normal;
+                        self.visual_anchor = None;
+                        return VimOutcome {
+                            handled: true,
+                            ..Default::default()
+                        };
+                    }
+                    self.push_undo(text, cursor);
+                    let yanked = drain_ranges(text, &ranges);
+                    let next_cursor = ranges.first().map(|&(s, _)| s).unwrap_or(cursor);
+                    self.yank_kind = match self.mode {
+                        VimMode::VisualLine => YankKind::Linewise,
+                        VimMode::VisualBlock => YankKind::Blockwise,
+                        _ => YankKind::Charwise,
+                    };
+                    self.yank_buffer = yanked.clone();
+                    self.mode = VimMode::Normal;
+                    self.visual_anchor = None;
+                    return VimOutcome {
+                        handled: true,
+                        modified: true,
+                        new_cursor: Some(next_cursor.min(text.chars().count())),
+                        clipboard_text: Some(yanked),
+                        ..Default::default()
+                    };
+                }
+                'p' | 'P' => {
+                    let ranges = self.visual_ranges(text, cursor);
+                    if ranges.is_empty() {
+                        self.mode = VimMode::Normal;
+                        self.visual_anchor = None;
+                        return VimOutcome {
+                            handled: true,
+                            ..Default::default()
+                        };
+                    }
+                    self.push_undo(text, cursor);
+                    drain_ranges(text, &ranges);
+                    let insert_pos = ranges[0].0.min(text.chars().count());
+                    insert_str_at(text, insert_pos, &self.yank_buffer);
+                    self.mode = VimMode::Normal;
+                    self.visual_anchor = None;
+                    return VimOutcome {
+                        handled: true,
+                        modified: true,
+                        new_cursor: Some(insert_pos.min(text.chars().count())),
                         ..Default::default()
                     };
                 }
@@ -96,6 +320,32 @@ impl VimState {
         }
 
         match ch {
+            'v' => {
+                self.mode = VimMode::Visual;
+                self.visual_anchor = Some(cursor);
+                VimOutcome {
+                    handled: true,
+                    ..Default::default()
+                }
+            }
+            'V' => {
+                self.mode = VimMode::VisualLine;
+                self.visual_anchor = Some(cursor);
+                VimOutcome {
+                    handled: true,
+                    ..Default::default()
+                }
+            }
+            'Y' => {
+                let (start, end, _) = line_delete_range(text, cursor);
+                self.yank_buffer = slice_char_range(text, start, end);
+                self.yank_kind = YankKind::Linewise;
+                VimOutcome {
+                    handled: true,
+                    clipboard_text: Some(self.yank_buffer.clone()),
+                    ..Default::default()
+                }
+            }
             'g' | 'd' | 'y' => {
                 self.pending_key = Some(ch);
                 VimOutcome {
@@ -242,7 +492,22 @@ impl VimState {
                     };
                 }
                 self.push_undo(text, cursor);
-                let paste_pos = if self.yank_buffer.ends_with('\n') {
+                if self.yank_kind == YankKind::Blockwise {
+                    let (line_idx, col) = line_and_col(text, cursor);
+                    let target_col = if cursor < len && nth_char(text, cursor) != Some('\n') {
+                        col + 1
+                    } else {
+                        col
+                    };
+                    let new_cur = paste_blockwise(text, line_idx, target_col, &self.yank_buffer);
+                    return VimOutcome {
+                        handled: true,
+                        modified: true,
+                        new_cursor: Some(new_cur),
+                        ..Default::default()
+                    };
+                }
+                let paste_pos = if self.yank_kind == YankKind::Linewise || self.yank_buffer.ends_with('\n') {
                     let end = line_end(text, cursor);
                     if end < text.chars().count() {
                         end + 1
@@ -252,6 +517,37 @@ impl VimState {
                     }
                 } else if cursor < len && nth_char(text, cursor) != Some('\n') {
                     cursor + 1
+                } else {
+                    cursor
+                };
+                insert_str_at(text, paste_pos, &self.yank_buffer);
+                VimOutcome {
+                    handled: true,
+                    modified: true,
+                    new_cursor: Some(paste_pos),
+                    ..Default::default()
+                }
+            }
+            'P' => {
+                if self.yank_buffer.is_empty() {
+                    return VimOutcome {
+                        handled: true,
+                        ..Default::default()
+                    };
+                }
+                self.push_undo(text, cursor);
+                if self.yank_kind == YankKind::Blockwise {
+                    let (line_idx, col) = line_and_col(text, cursor);
+                    let new_cur = paste_blockwise(text, line_idx, col, &self.yank_buffer);
+                    return VimOutcome {
+                        handled: true,
+                        modified: true,
+                        new_cursor: Some(new_cur),
+                        ..Default::default()
+                    };
+                }
+                let paste_pos = if self.yank_kind == YankKind::Linewise || self.yank_buffer.ends_with('\n') {
+                    line_start(text, cursor)
                 } else {
                     cursor
                 };
@@ -467,6 +763,80 @@ fn word_end(text: &str, cursor: usize) -> usize {
     i
 }
 
+fn line_and_col(text: &str, cursor: usize) -> (usize, usize) {
+    let mut line = 0;
+    let mut col = 0;
+    for (i, ch) in text.chars().enumerate() {
+        if i == cursor {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn nth_line_start(text: &str, target_line: usize) -> usize {
+    if target_line == 0 {
+        return 0;
+    }
+    let mut line = 0;
+    for (i, ch) in text.chars().enumerate() {
+        if ch == '\n' {
+            line += 1;
+            if line == target_line {
+                return i + 1;
+            }
+        }
+    }
+    text.chars().count()
+}
+
+fn collect_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
+    ranges
+        .iter()
+        .map(|&(s, e)| slice_char_range(text, s, e))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn drain_ranges(text: &mut String, ranges: &[(usize, usize)]) -> String {
+    let collected = collect_ranges(text, ranges);
+    for &(s, e) in ranges.iter().rev() {
+        drain_char_range(text, s, e);
+    }
+    collected
+}
+
+fn paste_blockwise(text: &mut String, start_line: usize, target_col: usize, block: &str) -> usize {
+    let block_lines: Vec<&str> = block.split('\n').collect();
+    let mut first_insert_pos = None;
+    for (offset, line_text) in block_lines.iter().enumerate() {
+        let line_idx = start_line + offset;
+        let total_lines = text.chars().filter(|&c| c == '\n').count() + 1;
+        if line_idx >= total_lines {
+            text.push('\n');
+        }
+        let ls = nth_line_start(text, line_idx);
+        let le = line_end(text, ls);
+        let line_len = le - ls;
+        if line_len < target_col {
+            let pad = " ".repeat(target_col - line_len);
+            insert_str_at(text, le, &pad);
+        }
+        let insert_pos = ls + target_col;
+        if first_insert_pos.is_none() {
+            first_insert_pos = Some(insert_pos);
+        }
+        insert_str_at(text, insert_pos, line_text);
+    }
+    first_insert_pos.unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +916,57 @@ mod tests {
 
         let esc2 = vim.handle_escape();
         assert!(esc2.surrender_focus);
+    }
+
+    #[test]
+    fn visual_char_and_line_yank_delete_paste() {
+        let mut vim = VimState::default();
+        let mut text = "hello world\nsecond line".to_string();
+
+        // Enter Visual mode at 0, move to 4 ('o'), yank "hello"
+        vim.handle_normal_char('v', &mut text, 0);
+        assert_eq!(vim.mode, VimMode::Visual);
+        let out = vim.handle_normal_char('y', &mut text, 4);
+        assert_eq!(vim.mode, VimMode::Normal);
+        assert_eq!(out.clipboard_text.as_deref(), Some("hello"));
+
+        // P pastes before cursor
+        let out = vim.handle_normal_char('P', &mut text, 0);
+        assert!(out.modified);
+        assert_eq!(text, "hellohello world\nsecond line");
+
+        // VisualLine delete
+        let mut text = "one\ntwo\nthree".to_string();
+        vim.handle_normal_char('V', &mut text, 4);
+        assert_eq!(vim.mode, VimMode::VisualLine);
+        let out = vim.handle_normal_char('d', &mut text, 4);
+        assert_eq!(vim.mode, VimMode::Normal);
+        assert_eq!(text, "one\nthree");
+        assert_eq!(out.clipboard_text.as_deref(), Some("two\n"));
+    }
+
+    #[test]
+    fn visual_block_and_uppercase_y_p() {
+        let mut vim = VimState::default();
+        let mut text = "abcd\nefgh\nijkl".to_string();
+
+        // Ctrl+V at (0, 1) 'b' to (2, 2) 'k' -> "bc\nfg\njk"
+        vim.handle_ctrl_v(1);
+        assert_eq!(vim.mode, VimMode::VisualBlock);
+        let out = vim.handle_normal_char('y', &mut text, 12);
+        assert_eq!(vim.mode, VimMode::Normal);
+        assert_eq!(out.clipboard_text.as_deref(), Some("bc\nfg\njk"));
+
+        // P pastes blockwise at (0, 0)
+        let out = vim.handle_normal_char('P', &mut text, 0);
+        assert!(out.modified);
+        assert_eq!(text, "bcabcd\nfgefgh\njkijkl");
+
+        // Y yanks whole line, P pastes above
+        let mut text = "first\nsecond\nthird".to_string();
+        let out = vim.handle_normal_char('Y', &mut text, 6);
+        assert_eq!(out.clipboard_text.as_deref(), Some("second\n"));
+        vim.handle_normal_char('P', &mut text, 0);
+        assert_eq!(text, "second\nfirst\nsecond\nthird");
     }
 }

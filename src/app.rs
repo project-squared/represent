@@ -268,6 +268,9 @@ impl RepresentApp {
                         let mode_label = match self.vim.mode {
                             VimMode::Normal => "-- NORMAL --",
                             VimMode::Insert => "-- INSERT --",
+                            VimMode::Visual => "-- VISUAL --",
+                            VimMode::VisualLine => "-- VISUAL LINE --",
+                            VimMode::VisualBlock => "-- VISUAL BLOCK --",
                         };
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(mode_label).monospace().weak());
@@ -355,6 +358,8 @@ impl RepresentApp {
                         let mut new_cursor: Option<usize> = None;
                         let mut modified = false;
 
+                        let mut clipboard_to_copy: Option<String> = None;
+
                         ui.ctx().input_mut(|i| {
                             let esc_pressed = i.events.iter().any(|e| {
                                 matches!(
@@ -379,9 +384,19 @@ impl RepresentApp {
                                 self.vim.handle_escape();
                             }
 
-                            if self.vim.mode == VimMode::Normal {
+                            if self.vim.mode == VimMode::Normal || self.vim.mode.is_visual() {
+                                let mut ctrl_v_pressed = false;
                                 let mut text_chars = Vec::new();
                                 i.events.retain(|ev| match ev {
+                                    egui::Event::Key {
+                                        key: Key::V,
+                                        pressed: true,
+                                        modifiers,
+                                        ..
+                                    } if modifiers.ctrl && !modifiers.command && !modifiers.alt => {
+                                        ctrl_v_pressed = true;
+                                        false
+                                    }
                                     egui::Event::Text(s) => {
                                         text_chars.extend(s.chars());
                                         false
@@ -403,6 +418,14 @@ impl RepresentApp {
                                     _ => true,
                                 });
 
+                                if ctrl_v_pressed {
+                                    let out = self.vim.handle_ctrl_v(cur_cursor);
+                                    if let Some(nc) = out.new_cursor {
+                                        cur_cursor = nc;
+                                        new_cursor = Some(nc);
+                                    }
+                                }
+
                                 for ch in text_chars {
                                     let out = self.vim.handle_normal_char(
                                         ch,
@@ -412,6 +435,9 @@ impl RepresentApp {
                                     if out.modified {
                                         modified = true;
                                     }
+                                    if let Some(clip) = out.clipboard_text {
+                                        clipboard_to_copy = Some(clip);
+                                    }
                                     if let Some(nc) = out.new_cursor {
                                         cur_cursor = nc;
                                         new_cursor = Some(nc);
@@ -419,6 +445,10 @@ impl RepresentApp {
                                 }
                             }
                         });
+
+                        if let Some(clip) = clipboard_to_copy {
+                            ui.ctx().copy_text(clip);
+                        }
 
                         if modified {
                             self.dirty = true;
@@ -440,7 +470,7 @@ impl RepresentApp {
                     egui::ScrollArea::vertical()
                         .id_salt("md_editor_scroll")
                         .show(ui, |ui| {
-                            if self.vim.mode == VimMode::Normal {
+                            if self.vim.mode != VimMode::Insert {
                                 ui.visuals_mut().text_cursor.stroke.width = 0.0;
                             }
                             let output = TextEdit::multiline(&mut self.source)
@@ -466,7 +496,44 @@ impl RepresentApp {
                                     .count();
                                 self.active_slide = self.deck.slide_index_for_line(line);
 
-                                if output.response.has_focus() && self.vim.mode == VimMode::Normal {
+                                if output.response.has_focus() && self.vim.mode.is_visual() {
+                                    let sel_color = egui::Color32::from_rgba_unmultiplied(100, 160, 255, 70);
+                                    let right_edge = output.galley_pos.x + output.galley.rect.width().max(ui.available_width());
+                                    for (s, e) in self.vim.visual_ranges(&self.source, char_idx) {
+                                        let mut line_start = s;
+                                        for (i, ch) in self.source.chars().enumerate().skip(s).take(e.saturating_sub(s)) {
+                                            if ch == '\n' {
+                                                let r_start = output
+                                                    .galley
+                                                    .pos_from_cursor(egui::text::CCursor::new(line_start))
+                                                    .translate(output.galley_pos.to_vec2());
+                                                let sel_rect = egui::Rect::from_min_max(
+                                                    r_start.min,
+                                                    egui::pos2(right_edge, r_start.max.y),
+                                                );
+                                                ui.painter().rect_filled(sel_rect, 0.0, sel_color);
+                                                line_start = i + 1;
+                                            }
+                                        }
+                                        if line_start < e {
+                                            let r_start = output
+                                                .galley
+                                                .pos_from_cursor(egui::text::CCursor::new(line_start))
+                                                .translate(output.galley_pos.to_vec2());
+                                            let r_end = output
+                                                .galley
+                                                .pos_from_cursor(egui::text::CCursor::new(e))
+                                                .translate(output.galley_pos.to_vec2());
+                                            let sel_rect = egui::Rect::from_min_max(
+                                                r_start.min,
+                                                egui::pos2(r_end.min.x.max(r_start.min.x + 8.0), r_end.max.y),
+                                            );
+                                            ui.painter().rect_filled(sel_rect, 0.0, sel_color);
+                                        }
+                                    }
+                                }
+
+                                if output.response.has_focus() && self.vim.mode != VimMode::Insert {
                                     let time = ui.ctx().input(|i| i.time);
                                     let visible = (time * 4.0) as i64 % 2 == 0;
                                     ui.ctx().request_repaint_after(Duration::from_millis(125));
