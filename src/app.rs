@@ -498,20 +498,38 @@ impl RepresentApp {
 
                                 if output.response.has_focus() && self.vim.mode.is_visual() {
                                     let sel_color = egui::Color32::from_rgba_unmultiplied(100, 160, 255, 70);
+                                    let right_edge = output.galley_pos.x + output.galley.rect.width().max(ui.available_width());
                                     for (s, e) in self.vim.visual_ranges(&self.source, char_idx) {
-                                        let r_start = output
-                                            .galley
-                                            .pos_from_cursor(egui::text::CCursor::new(s))
-                                            .translate(output.galley_pos.to_vec2());
-                                        let r_end = output
-                                            .galley
-                                            .pos_from_cursor(egui::text::CCursor::new(e))
-                                            .translate(output.galley_pos.to_vec2());
-                                        let sel_rect = egui::Rect::from_min_max(
-                                            r_start.min,
-                                            egui::pos2(r_end.min.x.max(r_start.min.x + 8.0), r_end.max.y),
-                                        );
-                                        ui.painter().rect_filled(sel_rect, 0.0, sel_color);
+                                        let mut line_start = s;
+                                        for (i, ch) in self.source.chars().enumerate().skip(s).take(e.saturating_sub(s)) {
+                                            if ch == '\n' {
+                                                let r_start = output
+                                                    .galley
+                                                    .pos_from_cursor(egui::text::CCursor::new(line_start))
+                                                    .translate(output.galley_pos.to_vec2());
+                                                let sel_rect = egui::Rect::from_min_max(
+                                                    r_start.min,
+                                                    egui::pos2(right_edge, r_start.max.y),
+                                                );
+                                                ui.painter().rect_filled(sel_rect, 0.0, sel_color);
+                                                line_start = i + 1;
+                                            }
+                                        }
+                                        if line_start < e {
+                                            let r_start = output
+                                                .galley
+                                                .pos_from_cursor(egui::text::CCursor::new(line_start))
+                                                .translate(output.galley_pos.to_vec2());
+                                            let r_end = output
+                                                .galley
+                                                .pos_from_cursor(egui::text::CCursor::new(e))
+                                                .translate(output.galley_pos.to_vec2());
+                                            let sel_rect = egui::Rect::from_min_max(
+                                                r_start.min,
+                                                egui::pos2(r_end.min.x.max(r_start.min.x + 8.0), r_end.max.y),
+                                            );
+                                            ui.painter().rect_filled(sel_rect, 0.0, sel_color);
+                                        }
                                     }
                                 }
 
