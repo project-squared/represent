@@ -99,3 +99,7 @@ Represent is structured as a clean, modular Rust crate:
 - **GUI:** [`eframe`](https://github.com/emilk/egui) (`egui`)
 - **Markdown:** [`pulldown-cmark`](https://github.com/pulldown-cmark/pulldown-cmark)
 - **File Dialogs:** [`rfd`](https://github.com/PolyMeilex/rfd)
+
+## MCP Server
+
+Looking to connect Represent with AI assistants and MCP clients? Check out the companion MCP server: [represent-mcp](https://github.com/leouofa/represent-mcp).
