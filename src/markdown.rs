@@ -3,6 +3,7 @@ use eframe::egui::{
     self, text::LayoutJob, Color32, FontFamily, FontId, Margin, Rect, RichText, Stroke,
     TextFormat, Ui, Vec2,
 };
+use eframe::emath::GuiRounding as _;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone)]
@@ -256,7 +257,7 @@ pub fn render_slide(ui: &mut Ui, rect: Rect, slide_md: &str, bg: Color32) {
     let scale = (rect.width() / 1280.0).max(0.1);
     let pad_x = 80.0 * scale;
     let pad_y = 64.0 * scale;
-    let content_rect = rect.shrink2(Vec2::new(pad_x, pad_y));
+    let content_rect = rect.shrink2(Vec2::new(pad_x, pad_y)).round_ui();
 
     let blocks = parse_blocks(slide_md);
     let fg = contrasting_text_color(bg);
@@ -266,7 +267,7 @@ pub fn render_slide(ui: &mut Ui, rect: Rect, slide_md: &str, bg: Color32) {
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
-        ui.spacing_mut().item_spacing = Vec2::new(0.0, 14.0 * scale);
+        ui.spacing_mut().item_spacing = Vec2::new(0.0, (14.0 * scale).round());
 
         for block in blocks {
             match block {
@@ -279,7 +280,7 @@ pub fn render_slide(ui: &mut Ui, rect: Rect, slide_md: &str, bg: Color32) {
                     };
                     let job = build_layout_job(&spans, size, bg);
                     ui.label(job);
-                    ui.add_space(4.0 * scale);
+                    ui.add_space((4.0 * scale).round());
                 }
                 SlideBlock::Paragraph { spans } => {
                     let job = build_layout_job(&spans, 26.0 * scale, bg);
