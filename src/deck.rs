@@ -1,9 +1,65 @@
 use crate::color::{parse_color, DEFAULT_BG};
 use eframe::egui::Color32;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HorizontalAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl HorizontalAlign {
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VerticalAlign {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
+impl VerticalAlign {
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(Self::Top),
+            "center" => Some(Self::Center),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Center => "center",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeckMetadata {
     pub background: Option<String>,
+    pub align: HorizontalAlign,
+    pub valign: VerticalAlign,
 }
 
 impl DeckMetadata {
@@ -80,10 +136,19 @@ pub fn parse_deck(source: &str) -> Deck {
                 let end_idx = start_idx + 1 + rel_end;
                 for line in &lines[start_idx + 1..end_idx] {
                     if let Some((key, val)) = line.split_once(':') {
-                        if key.trim().eq_ignore_ascii_case("background") {
-                            let v = val.trim().trim_matches('"').trim_matches('\'');
+                        let k = key.trim();
+                        let v = val.trim().trim_matches('"').trim_matches('\'');
+                        if k.eq_ignore_ascii_case("background") {
                             if !v.is_empty() {
                                 metadata.background = Some(v.to_string());
+                            }
+                        } else if k.eq_ignore_ascii_case("align") {
+                            if let Some(a) = HorizontalAlign::from_str_opt(v) {
+                                metadata.align = a;
+                            }
+                        } else if k.eq_ignore_ascii_case("valign") {
+                            if let Some(va) = VerticalAlign::from_str_opt(v) {
+                                metadata.valign = va;
                             }
                         }
                     }
@@ -139,8 +204,8 @@ pub fn parse_deck(source: &str) -> Deck {
     Deck { metadata, slides }
 }
 
-/// Updates or inserts `background: <hex>` in the top `---` frontmatter block.
-pub fn set_background_in_source(source: &str, hex: &str) -> String {
+/// Updates or inserts `key: value` in the top `---` frontmatter block.
+fn set_frontmatter_key_in_source(source: &str, key_name: &str, value: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let first_non_empty = lines.iter().position(|l| !l.trim().is_empty());
 
@@ -155,15 +220,15 @@ pub fn set_background_in_source(source: &str, hex: &str) -> String {
                 let mut replaced = false;
                 for line in &mut out[start_idx + 1..end_idx] {
                     if let Some((key, _)) = line.split_once(':') {
-                        if key.trim().eq_ignore_ascii_case("background") {
-                            *line = format!("background: {hex}");
+                        if key.trim().eq_ignore_ascii_case(key_name) {
+                            *line = format!("{key_name}: {value}");
                             replaced = true;
                             break;
                         }
                     }
                 }
                 if !replaced {
-                    out.insert(end_idx, format!("background: {hex}"));
+                    out.insert(end_idx, format!("{key_name}: {value}"));
                 }
                 let mut joined = out.join("\n");
                 if source.ends_with('\n') {
@@ -174,7 +239,22 @@ pub fn set_background_in_source(source: &str, hex: &str) -> String {
         }
     }
 
-    format!("---\nbackground: {hex}\n---\n\n{source}")
+    format!("---\n{key_name}: {value}\n---\n\n{source}")
+}
+
+/// Updates or inserts `background: <hex>` in the top `---` frontmatter block.
+pub fn set_background_in_source(source: &str, hex: &str) -> String {
+    set_frontmatter_key_in_source(source, "background", hex)
+}
+
+/// Updates or inserts `align: <left|center|right>` in the top `---` frontmatter block.
+pub fn set_align_in_source(source: &str, align: HorizontalAlign) -> String {
+    set_frontmatter_key_in_source(source, "align", align.as_str())
+}
+
+/// Updates or inserts `valign: <top|center|bottom>` in the top `---` frontmatter block.
+pub fn set_valign_in_source(source: &str, valign: VerticalAlign) -> String {
+    set_frontmatter_key_in_source(source, "valign", valign.as_str())
 }
 
 pub fn default_deck() -> String {
@@ -272,5 +352,42 @@ mod tests {
         assert_eq!(deck.slide_index_for_line(4), 1);
         assert_eq!(deck.slide_index_for_line(6), 2);
         assert_eq!(deck.slide_index_for_line(8), 2);
+    }
+
+    #[test]
+    fn parses_alignment_frontmatter_and_defaults() {
+        let default_src = "---\nbackground: #eee\n---\n\n# Hi\n";
+        let default_deck = parse_deck(default_src);
+        assert_eq!(default_deck.metadata.align, HorizontalAlign::Left);
+        assert_eq!(default_deck.metadata.valign, VerticalAlign::Top);
+
+        let aligned_src = "---\nalign: \"CENTER\"\nvalign: bottom\n---\n\n# Hi\n";
+        let aligned_deck = parse_deck(aligned_src);
+        assert_eq!(aligned_deck.metadata.align, HorizontalAlign::Center);
+        assert_eq!(aligned_deck.metadata.valign, VerticalAlign::Bottom);
+
+        let invalid_src = "---\nalign: diagonal\nvalign: middle\n---\n\n# Hi\n";
+        let invalid_deck = parse_deck(invalid_src);
+        assert_eq!(invalid_deck.metadata.align, HorizontalAlign::Left);
+        assert_eq!(invalid_deck.metadata.valign, VerticalAlign::Top);
+    }
+
+    #[test]
+    fn updates_and_inserts_alignment_in_source() {
+        let src = "---\nbackground: #eee\n---\n\n# Hi\n";
+        let with_align = set_align_in_source(src, HorizontalAlign::Center);
+        assert!(with_align.contains("align: center"));
+        assert!(with_align.contains("background: #eee"));
+
+        let with_valign = set_valign_in_source(&with_align, VerticalAlign::Bottom);
+        assert!(with_valign.contains("valign: bottom"));
+
+        let updated = set_align_in_source(&with_valign, HorizontalAlign::Right);
+        assert!(updated.contains("align: right"));
+        assert!(!updated.contains("align: center"));
+
+        let no_fm = "# Hi\n";
+        let inserted = set_valign_in_source(no_fm, VerticalAlign::Center);
+        assert!(inserted.starts_with("---\nvalign: center\n---\n\n# Hi"));
     }
 }

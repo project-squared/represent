@@ -1,5 +1,8 @@
 use crate::color::{color_to_hex, contrasting_text_color, muted_text_color};
-use crate::deck::{default_deck, parse_deck, set_background_in_source, Deck};
+use crate::deck::{
+    default_deck, parse_deck, set_align_in_source, set_background_in_source, set_valign_in_source,
+    Deck, HorizontalAlign, VerticalAlign,
+};
 use crate::markdown::render_slide;
 use crate::vim::{VimMode, VimState};
 use eframe::egui::{
@@ -171,6 +174,42 @@ impl RepresentApp {
                     self.reparse();
                 }
                 ui.monospace(color_to_hex(bg));
+
+                ui.separator();
+
+                let mut halign = self.deck.metadata.align;
+                ui.label("Align:");
+                let h_changed = ui
+                    .selectable_value(&mut halign, HorizontalAlign::Left, "L")
+                    .changed()
+                    || ui
+                        .selectable_value(&mut halign, HorizontalAlign::Center, "C")
+                        .changed()
+                    || ui
+                        .selectable_value(&mut halign, HorizontalAlign::Right, "R")
+                        .changed();
+                if h_changed {
+                    self.source = set_align_in_source(&self.source, halign);
+                    self.dirty = true;
+                    self.reparse();
+                }
+
+                let mut valign = self.deck.metadata.valign;
+                ui.label("VAlign:");
+                let v_changed = ui
+                    .selectable_value(&mut valign, VerticalAlign::Top, "T")
+                    .changed()
+                    || ui
+                        .selectable_value(&mut valign, VerticalAlign::Center, "C")
+                        .changed()
+                    || ui
+                        .selectable_value(&mut valign, VerticalAlign::Bottom, "B")
+                        .changed();
+                if v_changed {
+                    self.source = set_valign_in_source(&self.source, valign);
+                    self.dirty = true;
+                    self.reparse();
+                }
 
                 ui.separator();
 
@@ -580,6 +619,8 @@ impl RepresentApp {
                         fitted.size(),
                     );
                     let bg = self.deck.metadata.background_color();
+                    let halign = self.deck.metadata.align;
+                    let valign = self.deck.metadata.valign;
                     let slide_md = self
                         .deck
                         .slides
@@ -587,7 +628,7 @@ impl RepresentApp {
                         .map(|s| s.markdown.as_str())
                         .unwrap_or("");
 
-                    render_slide(ui, slide_rect, slide_md, bg);
+                    render_slide(ui, slide_rect, slide_md, bg, halign, valign);
                     ui.painter().rect_stroke(
                         slide_rect,
                         0.0,
@@ -628,6 +669,8 @@ impl RepresentApp {
                 let avail_rect = ui.max_rect();
                 let slide_rect = fit_16_9(avail_rect, avail_rect.size());
                 let bg = self.deck.metadata.background_color();
+                let halign = self.deck.metadata.align;
+                let valign = self.deck.metadata.valign;
                 let slide_md = self
                     .deck
                     .slides
@@ -635,7 +678,7 @@ impl RepresentApp {
                     .map(|s| s.markdown.as_str())
                     .unwrap_or("");
 
-                render_slide(ui, slide_rect, slide_md, bg);
+                render_slide(ui, slide_rect, slide_md, bg, halign, valign);
 
                 // Click anywhere on slide to advance
                 if ui
