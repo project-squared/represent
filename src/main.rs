@@ -2,6 +2,7 @@ mod app;
 mod color;
 mod deck;
 mod markdown;
+mod vim;
 
 use app::RepresentApp;
 use eframe::egui;

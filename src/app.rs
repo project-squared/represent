@@ -1,6 +1,7 @@
 use crate::color::{color_to_hex, contrasting_text_color, muted_text_color};
 use crate::deck::{default_deck, parse_deck, set_background_in_source, Deck};
 use crate::markdown::render_slide;
+use crate::vim::{VimMode, VimState};
 use eframe::egui::{
     self, Align, Color32, Key, Layout, Rect, RichText, Sense, Stroke, TextEdit, Vec2,
     ViewportCommand,
@@ -16,6 +17,7 @@ pub struct RepresentApp {
     dirty: bool,
     presenting: bool,
     status_message: Option<(String, Instant)>,
+    vim: VimState,
 }
 
 impl RepresentApp {
@@ -45,6 +47,7 @@ impl RepresentApp {
             dirty: false,
             presenting: false,
             status_message,
+            vim: VimState::default(),
         }
     }
 
@@ -260,15 +263,191 @@ impl RepresentApp {
             ui.columns(2, |cols| {
                 // Left column: Markdown editor
                 cols[0].vertical(|ui| {
-                    ui.label(RichText::new("Markdown").strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Markdown").strong());
+                        let mode_label = match self.vim.mode {
+                            VimMode::Normal => "-- NORMAL --",
+                            VimMode::Insert => "-- INSERT --",
+                        };
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(mode_label).monospace().weak());
+                        });
+                    });
                     ui.separator();
+
+                    let editor_id = ui.make_persistent_id("md_editor");
+                    if ui.ctx().memory(|m| m.focused().is_none()) {
+                        ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+                    }
+                    let editor_has_focus = ui.ctx().memory(|m| m.has_focus(editor_id));
+                    let mut nav_dir: i32 = 0;
+
+                    ui.ctx().input_mut(|i| {
+                        let ctrl_k = i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: Key::K,
+                                    pressed: true,
+                                    modifiers,
+                                    ..
+                                } if modifiers.ctrl
+                            )
+                        });
+                        let ctrl_j = i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: Key::J,
+                                    pressed: true,
+                                    modifiers,
+                                    ..
+                                } if modifiers.ctrl
+                            )
+                        });
+                        if ctrl_k || ctrl_j {
+                            i.events.retain(|e| {
+                                !matches!(
+                                    e,
+                                    egui::Event::Key {
+                                        key: Key::K | Key::J,
+                                        modifiers,
+                                        ..
+                                    } if modifiers.ctrl
+                                )
+                            });
+                            nav_dir = if ctrl_j { 1 } else { -1 };
+                        }
+                    });
+
+                    if nav_dir != 0 {
+                        self.vim.mode = VimMode::Normal;
+                        if nav_dir > 0 {
+                            self.next_slide();
+                        } else {
+                            self.prev_slide();
+                        }
+                        if let Some(slide) = self.deck.slides.get(self.active_slide) {
+                            let target_line = slide.start_line;
+                            let char_idx = self
+                                .source
+                                .split_inclusive('\n')
+                                .take(target_line)
+                                .map(|l| l.chars().count())
+                                .sum::<usize>();
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                            {
+                                let ccursor = egui::text::CCursor::new(char_idx);
+                                state.cursor.set_char_range(Some(
+                                    egui::text::CCursorRange::one(ccursor),
+                                ));
+                                state.store(ui.ctx(), editor_id);
+                            }
+                        }
+                    }
+
+                    if editor_has_focus || self.vim.mode == VimMode::Insert {
+                        let mut cur_cursor = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                            .and_then(|s| s.cursor.char_range())
+                            .map(|r| r.primary.index.0)
+                            .unwrap_or(0);
+
+                        let mut new_cursor: Option<usize> = None;
+                        let mut modified = false;
+
+                        ui.ctx().input_mut(|i| {
+                            let esc_pressed = i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::Key {
+                                        key: Key::Escape,
+                                        pressed: true,
+                                        ..
+                                    }
+                                )
+                            });
+                            if esc_pressed {
+                                i.events.retain(|e| {
+                                    !matches!(
+                                        e,
+                                        egui::Event::Key {
+                                            key: Key::Escape,
+                                            ..
+                                        }
+                                    )
+                                });
+                                self.vim.handle_escape();
+                            }
+
+                            if self.vim.mode == VimMode::Normal {
+                                let mut text_chars = Vec::new();
+                                i.events.retain(|ev| match ev {
+                                    egui::Event::Text(s) => {
+                                        text_chars.extend(s.chars());
+                                        false
+                                    }
+                                    egui::Event::Key {
+                                        key,
+                                        pressed: true,
+                                        modifiers,
+                                        ..
+                                    } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => {
+                                        !matches!(
+                                            key,
+                                            Key::Backspace
+                                                | Key::Delete
+                                                | Key::Enter
+                                                | Key::Tab
+                                        )
+                                    }
+                                    _ => true,
+                                });
+
+                                for ch in text_chars {
+                                    let out = self.vim.handle_normal_char(
+                                        ch,
+                                        &mut self.source,
+                                        cur_cursor,
+                                    );
+                                    if out.modified {
+                                        modified = true;
+                                    }
+                                    if let Some(nc) = out.new_cursor {
+                                        cur_cursor = nc;
+                                        new_cursor = Some(nc);
+                                    }
+                                }
+                            }
+                        });
+
+                        if modified {
+                            self.dirty = true;
+                            self.reparse();
+                        }
+
+                        if let Some(nc) = new_cursor {
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                            {
+                                let ccursor = egui::text::CCursor::new(nc);
+                                state.cursor.set_char_range(Some(
+                                    egui::text::CCursorRange::one(ccursor),
+                                ));
+                                state.store(ui.ctx(), editor_id);
+                            }
+                        }
+                    }
+
                     egui::ScrollArea::vertical()
                         .id_salt("md_editor_scroll")
                         .show(ui, |ui| {
+                            if self.vim.mode == VimMode::Normal {
+                                ui.visuals_mut().text_cursor.stroke.width = 0.0;
+                            }
                             let output = TextEdit::multiline(&mut self.source)
+                                .id(editor_id)
                                 .font(egui::TextStyle::Monospace)
                                 .desired_width(f32::INFINITY)
-                                .desired_rows(30)
+                                .min_size(ui.available_size())
                                 .lock_focus(true)
                                 .show(ui);
 
@@ -286,6 +465,22 @@ impl RepresentApp {
                                     .filter(|&c| c == '\n')
                                     .count();
                                 self.active_slide = self.deck.slide_index_for_line(line);
+
+                                if output.response.has_focus() && self.vim.mode == VimMode::Normal {
+                                    let time = ui.ctx().input(|i| i.time);
+                                    let visible = (time * 4.0) as i64 % 2 == 0;
+                                    ui.ctx().request_repaint_after(Duration::from_millis(125));
+                                    if visible {
+                                        let mut rect = output
+                                            .galley
+                                            .pos_from_cursor(cursor_range.primary)
+                                            .translate(output.galley_pos.to_vec2());
+                                        let block_w = (rect.height() * 0.55).max(6.0);
+                                        rect.max.x = rect.min.x + block_w;
+                                        let color = ui.visuals().selection.stroke.color.linear_multiply(0.55);
+                                        ui.painter().rect_filled(rect, 0.0, color);
+                                    }
+                                }
                             }
                         });
                 });
@@ -310,8 +505,13 @@ impl RepresentApp {
                     });
                     ui.separator();
 
+                    let container = ui.available_rect_before_wrap();
                     let avail = Vec2::new((total_w * 0.48).max(100.0), (total_h - 48.0).max(100.0));
-                    let slide_rect = fit_16_9(ui.available_rect_before_wrap(), avail);
+                    let fitted = fit_16_9(container, avail);
+                    let slide_rect = Rect::from_min_size(
+                        egui::pos2(fitted.min.x, container.min.y),
+                        fitted.size(),
+                    );
                     let bg = self.deck.metadata.background_color();
                     let slide_md = self
                         .deck
