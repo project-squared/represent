@@ -162,9 +162,32 @@ fn build_slide_xml(
     let accent = accent_color(bg);
     let code_bg = blend_over(code_surface_color(bg), bg);
 
-    let mut content_paragraphs = String::new();
-    let mut code_blocks: Vec<(&str, &str)> = Vec::new();
+    enum LayoutItem<'a> {
+        TextGroup {
+            paragraphs: String,
+            est_h: i64,
+        },
+        CodeBox {
+            lang: &'a str,
+            code: &'a str,
+            est_h: i64,
+        },
+    }
+
+    let mut items: Vec<LayoutItem<'_>> = Vec::new();
+    let mut cur_paras = String::new();
+    let mut cur_text_h: i64 = 0;
     let mut hlinks: Vec<String> = Vec::new();
+
+    let flush_text = |items: &mut Vec<LayoutItem<'_>>, paras: &mut String, h: &mut i64| {
+        if !paras.is_empty() {
+            items.push(LayoutItem::TextGroup {
+                paragraphs: std::mem::take(paras),
+                est_h: *h,
+            });
+            *h = 0;
+        }
+    };
 
     for block in &blocks {
         match block {
@@ -175,7 +198,8 @@ fn build_slide_xml(
                     3 => 2400,
                     _ => 2100,
                 };
-                content_paragraphs.push_str(&render_paragraph(
+                cur_text_h += estimate_para_height_emu(spans, sz_pt, 0);
+                cur_paras.push_str(&render_paragraph(
                     spans,
                     sz_pt,
                     true,
@@ -189,7 +213,8 @@ fn build_slide_xml(
                 ));
             }
             SlideBlock::Paragraph { spans } => {
-                content_paragraphs.push_str(&render_paragraph(
+                cur_text_h += estimate_para_height_emu(spans, 2000, 0);
+                cur_paras.push_str(&render_paragraph(
                     spans,
                     2000,
                     false,
@@ -212,7 +237,8 @@ fn build_slide_xml(
                     Some(_) => BulletKind::Ordered,
                     None => BulletKind::Unordered,
                 };
-                content_paragraphs.push_str(&render_paragraph(
+                cur_text_h += estimate_para_height_emu(spans, 2000, indent_emu);
+                cur_paras.push_str(&render_paragraph(
                     spans,
                     2000,
                     false,
@@ -226,7 +252,8 @@ fn build_slide_xml(
                 ));
             }
             SlideBlock::BlockQuote { spans } => {
-                content_paragraphs.push_str(&render_paragraph(
+                cur_text_h += estimate_para_height_emu(spans, 1900, 342_900);
+                cur_paras.push_str(&render_paragraph(
                     spans,
                     1900,
                     false,
@@ -240,31 +267,29 @@ fn build_slide_xml(
                 ));
             }
             SlideBlock::CodeBlock { lang, code } => {
-                code_blocks.push((lang.as_str(), code.as_str()));
+                flush_text(&mut items, &mut cur_paras, &mut cur_text_h);
+                let lang_lines = if lang.is_empty() { 0 } else { 1 };
+                let code_lines = code.lines().count().max(1) as i64;
+                let line_h = 257_175; // ~15pt * 1.35 in EMU
+                let insets = 2 * 137_160 + if lang_lines > 0 { 100_000 } else { 0 };
+                let est_h = ((lang_lines + code_lines) * line_h + insets).min(CONTENT_H_EMU);
+                items.push(LayoutItem::CodeBox {
+                    lang: lang.as_str(),
+                    code: code.as_str(),
+                    est_h,
+                });
             }
         }
     }
-
-    // Reserve lower area for code block shapes so they never overlap the main text box.
-    let code_area_h = if code_blocks.is_empty() {
-        0
-    } else {
-        let per_box = (CONTENT_H_EMU / 2).min(
-            (CONTENT_H_EMU - CODE_GAP_EMU * (code_blocks.len() as i64 - 1))
-                / code_blocks.len() as i64,
-        );
-        per_box * code_blocks.len() as i64 + CODE_GAP_EMU * (code_blocks.len() as i64 - 1)
-    };
-
-    let main_h = (CONTENT_H_EMU - if code_area_h > 0 { code_area_h + CODE_GAP_EMU } else { 0 })
-        .max(914_400);
+    flush_text(&mut items, &mut cur_paras, &mut cur_text_h);
 
     let mut shapes_xml = String::new();
     let mut shape_id = 2;
 
-    if !content_paragraphs.is_empty() {
-        shapes_xml.push_str(&format!(
-            r#"<p:sp>
+    if items.len() == 1 {
+        if let LayoutItem::TextGroup { paragraphs, .. } = &items[0] {
+            shapes_xml.push_str(&format!(
+                r#"<p:sp>
   <p:nvSpPr>
     <p:cNvPr id="{shape_id}" name="Content"/>
     <p:cNvSpPr txBox="1"/>
@@ -273,7 +298,7 @@ fn build_slide_xml(
   <p:spPr>
     <a:xfrm>
       <a:off x="{MARGIN_X_EMU}" y="{MARGIN_Y_EMU}"/>
-      <a:ext cx="{CONTENT_W_EMU}" cy="{main_h}"/>
+      <a:ext cx="{CONTENT_W_EMU}" cy="{CONTENT_H_EMU}"/>
     </a:xfrm>
     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
     <a:noFill/>
@@ -281,50 +306,90 @@ fn build_slide_xml(
   <p:txBody>
     <a:bodyPr wrap="square" anchor="{anchor}" lIns="0" tIns="0" rIns="0" bIns="0"/>
     <a:lstStyle/>
-    {content_paragraphs}
+    {paragraphs}
   </p:txBody>
 </p:sp>"#,
-            anchor = pptx_valign(valign),
-        ));
-        shape_id += 1;
+                anchor = pptx_valign(valign),
+            ));
+        }
     }
 
-    if !code_blocks.is_empty() {
-        let start_y = MARGIN_Y_EMU + CONTENT_H_EMU - code_area_h;
-        let box_h = (code_area_h - CODE_GAP_EMU * (code_blocks.len() as i64 - 1))
-            / code_blocks.len() as i64;
-        for (i, (lang, code)) in code_blocks.iter().enumerate() {
-            let y = start_y + (i as i64) * (box_h + CODE_GAP_EMU);
-            let mut code_paras = String::new();
-            if !lang.is_empty() {
-                code_paras.push_str(&format!(
-                    r#"<a:p><a:pPr algn="l"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr><a:r><a:rPr lang="en-US" sz="1200" b="1"><a:solidFill><a:srgbClr val="{muted_hex}"/></a:solidFill><a:latin typeface="Menlo"/></a:rPr><a:t>{lang}</a:t></a:r></a:p>"#,
-                    muted_hex = hex_rgb(muted),
-                    lang = escape_xml(lang),
-                ));
-            }
-            for line in code.lines() {
-                let text = if line.is_empty() { " " } else { line };
-                code_paras.push_str(&format!(
-                    r#"<a:p><a:pPr algn="l"/><a:r><a:rPr lang="en-US" sz="1500"><a:solidFill><a:srgbClr val="{fg_hex}"/></a:solidFill><a:latin typeface="Menlo"/></a:rPr><a:t>{text}</a:t></a:r></a:p>"#,
-                    fg_hex = hex_rgb(fg),
-                    text = escape_xml(text),
-                ));
-            }
-            if code_paras.is_empty() {
-                code_paras.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);
-            }
-            shapes_xml.push_str(&format!(
-                r#"<p:sp>
+    if shapes_xml.is_empty() && !items.is_empty() {
+        let total_h: i64 = items
+            .iter()
+            .map(|it| match it {
+                LayoutItem::TextGroup { est_h, .. } | LayoutItem::CodeBox { est_h, .. } => *est_h,
+            })
+            .sum::<i64>()
+            + CODE_GAP_EMU * (items.len().saturating_sub(1) as i64);
+
+        let mut y = match valign {
+            VerticalAlign::Top => MARGIN_Y_EMU,
+            VerticalAlign::Center => MARGIN_Y_EMU + (CONTENT_H_EMU - total_h).max(0) / 2,
+            VerticalAlign::Bottom => MARGIN_Y_EMU + (CONTENT_H_EMU - total_h).max(0),
+        };
+
+        let mut code_idx = 0;
+        for item in &items {
+            match item {
+                LayoutItem::TextGroup { paragraphs, est_h } => {
+                    shapes_xml.push_str(&format!(
+                        r#"<p:sp>
   <p:nvSpPr>
-    <p:cNvPr id="{shape_id}" name="CodeBlock {idx}"/>
+    <p:cNvPr id="{shape_id}" name="Content"/>
+    <p:cNvSpPr txBox="1"/>
+    <p:nvPr/>
+  </p:nvSpPr>
+  <p:spPr>
+    <a:xfrm>
+      <a:off x="{MARGIN_X_EMU}" y="{y}"/>
+      <a:ext cx="{CONTENT_W_EMU}" cy="{est_h}"/>
+    </a:xfrm>
+    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    <a:noFill/>
+  </p:spPr>
+  <p:txBody>
+    <a:bodyPr wrap="square" anchor="t" lIns="0" tIns="0" rIns="0" bIns="0"/>
+    <a:lstStyle/>
+    {paragraphs}
+  </p:txBody>
+</p:sp>"#,
+                    ));
+                    shape_id += 1;
+                    y += *est_h + CODE_GAP_EMU;
+                }
+                LayoutItem::CodeBox { lang, code, est_h } => {
+                    code_idx += 1;
+                    let mut code_paras = String::new();
+                    if !lang.is_empty() {
+                        code_paras.push_str(&format!(
+                            r#"<a:p><a:pPr algn="l"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr><a:r><a:rPr lang="en-US" sz="1200" b="1"><a:solidFill><a:srgbClr val="{muted_hex}"/></a:solidFill><a:latin typeface="Menlo"/></a:rPr><a:t>{lang}</a:t></a:r></a:p>"#,
+                            muted_hex = hex_rgb(muted),
+                            lang = escape_xml(lang),
+                        ));
+                    }
+                    for line in code.lines() {
+                        let text = if line.is_empty() { " " } else { line };
+                        code_paras.push_str(&format!(
+                            r#"<a:p><a:pPr algn="l"/><a:r><a:rPr lang="en-US" sz="1500"><a:solidFill><a:srgbClr val="{fg_hex}"/></a:solidFill><a:latin typeface="Menlo"/></a:rPr><a:t>{text}</a:t></a:r></a:p>"#,
+                            fg_hex = hex_rgb(fg),
+                            text = escape_xml(text),
+                        ));
+                    }
+                    if code_paras.is_empty() {
+                        code_paras.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);
+                    }
+                    shapes_xml.push_str(&format!(
+                        r#"<p:sp>
+  <p:nvSpPr>
+    <p:cNvPr id="{shape_id}" name="CodeBlock {code_idx}"/>
     <p:cNvSpPr/>
     <p:nvPr/>
   </p:nvSpPr>
   <p:spPr>
     <a:xfrm>
       <a:off x="{MARGIN_X_EMU}" y="{y}"/>
-      <a:ext cx="{CONTENT_W_EMU}" cy="{box_h}"/>
+      <a:ext cx="{CONTENT_W_EMU}" cy="{est_h}"/>
     </a:xfrm>
     <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 3000"/></a:avLst></a:prstGeom>
     <a:solidFill><a:srgbClr val="{code_bg_hex}"/></a:solidFill>
@@ -336,11 +401,13 @@ fn build_slide_xml(
     {code_paras}
   </p:txBody>
 </p:sp>"#,
-                idx = i + 1,
-                code_bg_hex = hex_rgb(code_bg),
-                muted_hex = hex_rgb(muted),
-            ));
-            shape_id += 1;
+                        code_bg_hex = hex_rgb(code_bg),
+                        muted_hex = hex_rgb(muted),
+                    ));
+                    shape_id += 1;
+                    y += *est_h + CODE_GAP_EMU;
+                }
+            }
         }
     }
 
@@ -392,6 +459,19 @@ fn build_slide_xml(
     rels.push_str("\n</Relationships>");
 
     (slide_xml, rels)
+}
+
+fn estimate_para_height_emu(spans: &[Span], sz_hundredths: u32, mar_l: i64) -> i64 {
+    let pt = (sz_hundredths as f64) / 100.0;
+    let avail_w_pt = ((CONTENT_W_EMU - mar_l).max(914_400) as f64) / 12_700.0;
+    let chars_per_line = (avail_w_pt / (pt * 0.55)).max(12.0);
+    let total_chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
+    let explicit_breaks: usize = spans.iter().map(|s| s.text.matches('\n').count()).sum();
+    let wrapped_lines = ((total_chars as f64) / chars_per_line).ceil().max(1.0) as i64;
+    let lines = wrapped_lines.max(1 + explicit_breaks as i64);
+    let line_h_emu = (pt * 1.3 * 12_700.0) as i64;
+    let space_after_emu = 10 * 12_700; // 10pt
+    lines * line_h_emu + space_after_emu
 }
 
 enum BulletKind {
