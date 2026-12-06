@@ -372,6 +372,7 @@ impl RepresentApp {
                 .take(target_line)
                 .map(|l| l.chars().count())
                 .sum::<usize>();
+            #[allow(deprecated)]
             let editor_id = egui::Id::new("md_editor");
             if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
                 let ccursor = egui::text::CCursor::new(char_idx);
@@ -406,7 +407,8 @@ impl RepresentApp {
                     });
                     ui.separator();
 
-                    let editor_id = egui::Id::new("md_editor");
+                    #[allow(deprecated)]
+            let editor_id = egui::Id::new("md_editor");
                     if ui.ctx().memory(|m| m.focused().is_none()) {
                         ui.ctx().memory_mut(|m| m.request_focus(editor_id));
                     }
