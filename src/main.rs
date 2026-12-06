@@ -3,6 +3,7 @@ mod app;
 mod color;
 mod deck;
 mod markdown;
+mod pptx;
 mod vim;
 
 use app::RepresentApp;

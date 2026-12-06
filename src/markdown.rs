@@ -8,17 +8,17 @@ use eframe::emath::GuiRounding as _;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone)]
-struct Span {
-    text: String,
-    bold: bool,
-    italic: bool,
-    strike: bool,
-    code: bool,
-    link: Option<String>,
+pub(crate) struct Span {
+    pub(crate) text: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) strike: bool,
+    pub(crate) code: bool,
+    pub(crate) link: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-enum SlideBlock {
+pub(crate) enum SlideBlock {
     Heading { level: u8, spans: Vec<Span> },
     Paragraph { spans: Vec<Span> },
     ListItem { ordered_index: Option<u64>, depth: usize, spans: Vec<Span> },
@@ -26,7 +26,7 @@ enum SlideBlock {
     CodeBlock { lang: String, code: String },
 }
 
-fn parse_blocks(md: &str) -> Vec<SlideBlock> {
+pub(crate) fn parse_blocks(md: &str) -> Vec<SlideBlock> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
 

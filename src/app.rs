@@ -156,6 +156,26 @@ impl RepresentApp {
         }
     }
 
+    fn export_pptx(&mut self) {
+        let default_name = self
+            .current_file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.pptx", s.to_string_lossy()))
+            .unwrap_or_else(|| "deck.pptx".to_string());
+
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PowerPoint Presentation", &["pptx"])
+            .set_file_name(&default_name)
+            .save_file()
+        {
+            match crate::pptx::export_deck_to_pptx(&self.deck, &path) {
+                Ok(()) => self.set_status("Exported PowerPoint presentation"),
+                Err(err) => self.set_status(format!("Export failed: {err}")),
+            }
+        }
+    }
+
     fn enter_present_mode(&mut self, ctx: &egui::Context) {
         self.presenting = true;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
@@ -194,6 +214,9 @@ impl RepresentApp {
                 }
                 if ui.button("Save As...").clicked() {
                     self.save_deck_as();
+                }
+                if ui.button("Export to PowerPoint...").clicked() {
+                    self.export_pptx();
                 }
 
                 ui.separator();
