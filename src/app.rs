@@ -309,6 +309,7 @@ impl RepresentApp {
                 let bg = self.deck.metadata.background_color();
                 let fg = contrasting_text_color(bg);
 
+                let mut clicked_slide = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for slide in &self.deck.slides {
                         let selected = slide.index == self.active_slide;
@@ -349,12 +350,37 @@ impl RepresentApp {
                             .response;
 
                         if resp.interact(Sense::click()).clicked() {
-                            self.active_slide = slide.index;
+                            clicked_slide = Some(slide.index);
                         }
                         ui.add_space(4.0);
                     }
                 });
+                if let Some(idx) = clicked_slide {
+                    self.jump_to_slide(ui.ctx(), idx);
+                }
             });
+    }
+
+    fn jump_to_slide(&mut self, ctx: &egui::Context, slide_idx: usize) {
+        self.active_slide = slide_idx;
+        self.vim.mode = VimMode::Normal;
+        if let Some(slide) = self.deck.slides.get(self.active_slide) {
+            let target_line = slide.start_line;
+            let char_idx = self
+                .source
+                .split_inclusive('\n')
+                .take(target_line)
+                .map(|l| l.chars().count())
+                .sum::<usize>();
+            let editor_id = egui::Id::new("md_editor");
+            if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
+                let ccursor = egui::text::CCursor::new(char_idx);
+                state.cursor.set_char_range(Some(
+                    egui::text::CCursorRange::one(ccursor),
+                ));
+                state.store(ctx, editor_id);
+            }
+        }
     }
 
     fn render_editor_and_preview(&mut self, ui: &mut egui::Ui) {
@@ -380,7 +406,7 @@ impl RepresentApp {
                     });
                     ui.separator();
 
-                    let editor_id = ui.make_persistent_id("md_editor");
+                    let editor_id = egui::Id::new("md_editor");
                     if ui.ctx().memory(|m| m.focused().is_none()) {
                         ui.ctx().memory_mut(|m| m.request_focus(editor_id));
                     }
@@ -426,29 +452,12 @@ impl RepresentApp {
                     });
 
                     if nav_dir != 0 {
-                        self.vim.mode = VimMode::Normal;
                         if nav_dir > 0 {
                             self.next_slide();
                         } else {
                             self.prev_slide();
                         }
-                        if let Some(slide) = self.deck.slides.get(self.active_slide) {
-                            let target_line = slide.start_line;
-                            let char_idx = self
-                                .source
-                                .split_inclusive('\n')
-                                .take(target_line)
-                                .map(|l| l.chars().count())
-                                .sum::<usize>();
-                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id)
-                            {
-                                let ccursor = egui::text::CCursor::new(char_idx);
-                                state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::one(ccursor),
-                                ));
-                                state.store(ui.ctx(), editor_id);
-                            }
-                        }
+                        self.jump_to_slide(ui.ctx(), self.active_slide);
                     }
 
                     if editor_has_focus || self.vim.mode == VimMode::Insert {
