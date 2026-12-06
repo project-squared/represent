@@ -47,11 +47,11 @@ cargo test
 
 ### Quick Install (One-Liner)
 
-Download the pre-built Apple Silicon (`arm64`) binary for `v1.0.0` directly into `~/.local/bin/represent`:
+Download the pre-built Apple Silicon (`arm64`) binary for `v1.1.0` directly into `~/.local/bin/represent`:
 
 ```bash
 mkdir -p ~/.local/bin && \
-curl -fsSL https://github.com/project-squared/represent/releases/download/v1.0.0/represent -o ~/.local/bin/represent && \
+curl -fsSL https://github.com/project-squared/represent/releases/download/v1.1.0/represent -o ~/.local/bin/represent && \
 chmod +x ~/.local/bin/represent
 ```
 
