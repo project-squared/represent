@@ -311,6 +311,9 @@ fn build_slide_xml(
                     text = escape_xml(text),
                 ));
             }
+            if code_paras.is_empty() {
+                code_paras.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);
+            }
             shapes_xml.push_str(&format!(
                 r#"<p:sp>
   <p:nvSpPr>
@@ -461,7 +464,7 @@ fn render_paragraph(
     }
 
     format!(
-        r#"<a:p><a:pPr algn="{algn}" marL="{mar_l}"{indent_attr}><a:spcAft><a:spcPts val="1000"/></a:spcAft>{bullet_xml}</a:pPr>{runs}</a:p>"#
+        r#"<a:p><a:pPr algn="{algn}" marL="{mar_l}"{indent_attr}><a:spcAft><a:spcPts val="1000"/></a:spcAft>{bullet_xml}</a:pPr>{runs}<a:endParaRPr lang="en-US"/></a:p>"#
     )
 }
 
@@ -541,6 +544,11 @@ const SLIDE_MASTER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalon
   </p:cSld>
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
   <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+  <p:txStyles>
+    <p:titleStyle><a:lvl1pPr algn="l"><a:defRPr sz="4200"/></a:lvl1pPr></p:titleStyle>
+    <p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="2000"/></a:lvl1pPr></p:bodyStyle>
+    <p:otherStyle><a:lvl1pPr algn="l"><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle>
+  </p:txStyles>
 </p:sldMaster>"#;
 
 const SLIDE_MASTER_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -590,7 +598,7 @@ const THEME_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
       <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
       <a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
       <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
-      <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:bgFillStyleLst>
+      <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
     </a:fmtScheme>
   </a:themeElements>
 </a:theme>"#;
